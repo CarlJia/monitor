@@ -7,6 +7,7 @@
 mod agent_ws;
 mod api;
 mod api_plugins;
+mod api_theme;
 mod auth;
 mod db;
 mod db_plugins;
@@ -60,6 +61,8 @@ pub struct App {
     /// `login_failed` 通知必须限流——详见 `auth::CallbackThrottle`。
     pub callback_throttle: auth::CallbackThrottle,
     pub http: reqwest::Client,
+    /// 公开主题挂载点片段的短 TTL 缓存，见 `api_theme`。
+    pub theme_cache: api_theme::ThemeCache,
     /// 插件 http 专用 client。与 `http` 分开的唯一原因是重定向策略:
     /// `reqwest` 0.12 只能在 Client 上设,而宿主自身的调用(GitHub release、
     /// 主题、运维配置的代理镜像)**需要**跟随重定向,插件请求**不能**——
@@ -98,6 +101,7 @@ impl App {
             agents: RwLock::default(),
             snapshot: Mutex::new([(0, Default::default()), (0, Default::default())]),
             quality: Mutex::new([(0, Default::default()), (0, Default::default())]),
+            theme_cache: Mutex::new(HashMap::new()),
             throttle: auth::Throttle::default(),
             registrations: auth::Throttle::default(),
             callback_throttle: auth::CallbackThrottle::default(),
@@ -431,6 +435,7 @@ async fn main() -> Result<()> {
         .route("/api/nodes", get(api::nodes))
         .route("/api/nodes/quality", get(api::nodes_quality))
         .route("/api/nodes/{id}/metrics", get(api::metrics))
+        .route("/api/theme/blocks", get(api_theme::theme_blocks))
         .route("/api/ws", get(api::live_ws))
         // Sign-in.
         .route("/api/auth/login", post(auth::login))

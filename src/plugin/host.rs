@@ -75,6 +75,9 @@ pub fn load(engine: &wasmtime::Engine, row: &PluginRow) -> Result<LoadedPlugin> 
     if manifest.cleanup {
         required.push("on_cleanup");
     }
+    if manifest.theme.is_some() {
+        required.push("render_theme_slot");
+    }
     for name in required {
         if !matches!(module.get_export(name), Some(ExternType::Func(_))) {
             bail!("插件 {} 的模块缺少导出 `{name}`(manifest 声明了该能力)", manifest.plugin_id);
@@ -634,6 +637,15 @@ mod tests {
         // `{:#}` 展开错误链:load 包了一层 "manifest 无效",原因在下面。
         let whole = format!("{err:#}");
         assert!(whole.contains("abi_version"), "实际: {whole}");
+    }
+
+    #[test]
+    fn a_theme_declaration_requires_the_slot_export() {
+        let engine = engine();
+        let mut r = row(compile(MINIMAL_WAT));
+        r.manifest_json = format!("{MANIFEST}\n[theme]\nslots = [\"node.detail\"]\n");
+        let err = load(&engine, &r).unwrap_err().to_string();
+        assert!(err.contains("render_theme_slot"), "声明 [theme] 却缺导出应被拒: {err}");
     }
 
     // ---- fuel(KTD6) ----

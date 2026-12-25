@@ -686,6 +686,12 @@ export function Plugins({ go }: { go: (to: string) => void }) {
                       </Badge>
                     ))}
                     {p.subscribes.length === 0 && <span className="text-sm text-muted-foreground">—</span>}
+                    {/* 主题挂载点：这个插件会往公开状态页的哪些位置放片段。 */}
+                    {(p.theme ?? []).map((slot) => (
+                      <Badge key={slot} className="font-normal bg-slate-500/15 text-slate-700 dark:text-slate-400">
+                        主题 · {slot}
+                      </Badge>
+                    ))}
                   </div>
                 </TableCell>
                 <TableCell className="whitespace-nowrap">

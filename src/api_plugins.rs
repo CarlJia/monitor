@@ -524,6 +524,9 @@ pub async fn list_plugins(_: Admin, State(app): State<Shared>) -> Response {
                         "page": m.as_ref().and_then(|m| m.page.as_ref()).map(|p| p.title.clone()),
                         "tick": m.as_ref().map(|m| m.tick).unwrap_or(false),
                         "cleanup": m.as_ref().map(|m| m.cleanup).unwrap_or(false),
+                        // 公开主题挂载点：插件会往公开页的哪些位置放片段。没声明
+                        // 就是空数组——操作员据此知道这个插件对访客可见什么。
+                        "theme": m.as_ref().and_then(|m| m.theme.as_ref()).map(|t| t.slots.clone()).unwrap_or_default(),
                         // 声明的渠道配置字段:面板「配置」对话框据此渲染标签、
                         // 标注必填、显示提示,不必让操作者猜 key 名。`type` 决定
                         // 单行还是多行控件,`default` 是没配值时预填的文案——两者
@@ -951,7 +954,12 @@ pub async fn plugin_cleanup(_: Admin, State(app): State<Shared>, Path(id): Path<
 /// 插件在 `on_action` 里发事件不会重入这把锁。wasm 是 CPU 活,仍挪进 blocking
 /// 线程;这里不再套外层 `block_on`,嵌套 `block_on` 会让宿主里的同名调用
 /// panic。
-async fn call_plugin_json(app: Shared, id: i64, hook: &str, input: &[u8]) -> Result<Vec<u8>, anyhow::Error> {
+pub(crate) async fn call_plugin_json(
+    app: Shared,
+    id: i64,
+    hook: &str,
+    input: &[u8],
+) -> Result<Vec<u8>, anyhow::Error> {
     let hook = hook.to_owned();
     let input = input.to_vec();
     tokio::task::spawn_blocking(move || plugin::Registry::call_json(&app, id, &hook, &input))

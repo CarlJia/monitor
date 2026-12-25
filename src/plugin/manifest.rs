@@ -40,6 +40,32 @@ const KV_DECL_MAX: usize = 64;
 /// 命名;32 条同样远超需要,挡的是同一类放大(每次派发都要逐条比对)。
 const SUBSCRIBE_MAX: usize = 32;
 
+/// 主题扩展协议版本(`manifest.theme.version`)。主题侧只认同一版协议;
+/// 新增片段类型/上下文形态时递增,旧版本插件继续被拒而不是静默错配。
+pub const THEME_PROTOCOL_VERSION: i64 = 1;
+
+/// 主题公开挂载点白名单(v1)。挂载点由主题契约定义,插件只能声明其中的项;
+/// 写错一个名字在加载/上传时就是显式错误,而不是主题里永远空着的槽位。
+pub const THEME_SLOTS: [&str; 2] = ["node.detail", "node.card"];
+
+/// manifest 的 `[theme]` 声明:插件向公开主题的通用挂载点贡献 UI 片段。
+///
+/// 只声明「能填哪些槽位」与协议版本,不声明文案或字段——主题不认识插件,
+/// 片段的内容(标签、数值、口径)由插件的 `render_theme_slot` 导出提供。
+#[derive(Debug, Clone, Deserialize)]
+pub struct ThemeDecl {
+    /// 协议版本,缺省为 1。
+    #[serde(default = "default_theme_version")]
+    pub version: i64,
+    /// 本插件要贡献的挂载点,必须都是 [`THEME_SLOTS`] 里的名字。
+    #[serde(default)]
+    pub slots: Vec<String>,
+}
+
+fn default_theme_version() -> i64 {
+    THEME_PROTOCOL_VERSION
+}
+
 /// manifest 的 `page` 声明:面板页面的标题。
 #[derive(Debug, Clone, Deserialize)]
 pub struct PageDecl {
@@ -124,6 +150,9 @@ pub struct Manifest {
     /// 声明统一清理入口:模块必须导出 `on_cleanup`(KTD11/KTD12)。
     #[serde(default)]
     pub cleanup: bool,
+    /// 声明公开主题挂载点:模块必须导出 `render_theme_slot`。可选能力,
+    /// 老插件没有这个段照常工作;老宿主忽略未知的 `[theme]` 段。
+    pub theme: Option<ThemeDecl>,
     /// 包内 wasm 入口文件名。上传 API(U5)按它从包里取模块;运行期不再使用。
     #[serde(default = "default_wasm_entry")]
     pub wasm_entry: String,
@@ -222,9 +251,26 @@ impl Manifest {
                 }
             }
         }
-        if m.subscribes.is_empty() && !m.tick && m.page.is_none() && !m.cleanup {
+        if let Some(theme) = &m.theme {
+            if theme.version != THEME_PROTOCOL_VERSION {
+                bail!("manifest.theme.version 只支持 {THEME_PROTOCOL_VERSION}(当前 {})", theme.version);
+            }
+            if theme.slots.is_empty() {
+                bail!("manifest.theme.slots 至少要声明一个挂载点;v1 支持: {}", THEME_SLOTS.join(", "));
+            }
+            let mut seen_slots = HashSet::new();
+            for slot in &theme.slots {
+                if !THEME_SLOTS.contains(&slot.as_str()) {
+                    bail!("manifest.theme.slots 含未知挂载点 `{slot}`;v1 支持: {}", THEME_SLOTS.join(", "));
+                }
+                if !seen_slots.insert(slot.as_str()) {
+                    bail!("manifest.theme.slots 里挂载点 `{slot}` 重复");
+                }
+            }
+        }
+        if m.subscribes.is_empty() && !m.tick && m.page.is_none() && !m.cleanup && m.theme.is_none() {
             bail!(
-                "manifest.subscribes 至少要订阅一个事件;不订阅事件的插件要声明 tick、page 或 cleanup 之一(声明 [[kv]] 不算工作面)"
+                "manifest.subscribes 至少要订阅一个事件;不订阅事件的插件要声明 tick、page、cleanup 或 theme 之一(声明 [[kv]] 不算工作面)"
             );
         }
         if m.subscribes.len() > SUBSCRIBE_MAX {
@@ -502,6 +548,28 @@ mod tests {
         let kv_only = format!("{bare}\n[[kv]]\nkey = \"bot_token\"\nrequired = true\n");
         let err = Manifest::parse(&kv_only).unwrap_err().to_string();
         assert!(err.contains("至少"), "实际: {err}");
+    }
+
+    #[test]
+    fn theme_declarations_are_validated() {
+        let base = "plugin_id = \"com.example.theme\"\nname = \"t\"\nversion = \"1\"\nabi_version = 2\nsubscribes = []\n";
+        let good = format!("{base}[theme]\nslots = [\"node.detail\", \"node.card\"]\n");
+        let m = Manifest::parse(&good).unwrap();
+        let theme = m.theme.expect("theme 段应被解析");
+        assert_eq!(theme.version, 1, "version 缺省为协议版本 1");
+        assert_eq!(theme.slots, ["node.detail", "node.card"]);
+        // 只声明 theme 也算工作面:它有自己的 render_theme_slot 入口。
+        assert!(Manifest::parse(&good).is_ok());
+        assert!(Manifest::parse(&format!("{good}\n[theme]\nplaceholder = 1")).is_err(), "重复表");
+        for (block, needle) in [
+            ("[theme]\nversion = 2\nslots = [\"node.detail\"]\n", "version"),
+            ("[theme]\nslots = []\n", "至少要声明"),
+            ("[theme]\nslots = [\"node.unknown\"]\n", "未知挂载点"),
+            ("[theme]\nslots = [\"node.detail\", \"node.detail\"]\n", "重复"),
+        ] {
+            let err = Manifest::parse(&format!("{base}{block}")).unwrap_err().to_string();
+            assert!(err.contains(needle), "`{block}` 应报 `{needle}`,实际: {err}");
+        }
     }
 
     /// `subscribes` 里的重复项在真实派发里只算一次(registry 用 `.any()` 判订阅),

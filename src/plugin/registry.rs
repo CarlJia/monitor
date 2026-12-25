@@ -361,6 +361,19 @@ impl Registry {
     pub fn manifest_of(&self, plugin_row_id: i64) -> Option<super::Manifest> {
         self.loaded.get(&plugin_row_id).map(|p| p.manifest.clone())
     }
+
+    /// 已加载、声明了 `[theme]` 且包含该挂载点的插件（行 id、plugin_id），按行
+    /// id 排序保证聚合顺序稳定。主题接口只靠它发现贡献者，不认任何具体插件。
+    pub fn theme_plugins(&self, slot: &str) -> Vec<(i64, String)> {
+        let mut found: Vec<(i64, String)> = self
+            .loaded
+            .iter()
+            .filter(|(_, p)| p.manifest.theme.as_ref().is_some_and(|t| t.slots.iter().any(|s| s == slot)))
+            .map(|(id, p)| (*id, p.manifest.plugin_id.clone()))
+            .collect();
+        found.sort_by_key(|(id, _)| *id);
+        found
+    }
 }
 
 /// 单个插件处理一个事件,产出审计 entry。超时与 fuel 双重隔离(KTD8/KTD6):

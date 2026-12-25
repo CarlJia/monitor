@@ -97,10 +97,11 @@ payload = '{"node_id":0,"name":"test"}'  # JSON 对象；顶层不能带 type（
 | `[tick]` | 存在则每小时调度一次 `on_tick`（面板**启用**插件成功后立刻另跑一次） |
 | `[page]` | 存在则面板里出现「页面」入口；`title` 必填 |
 | `[cleanup]` | 存在则面板里出现「清理」按钮，调 `on_cleanup` |
+| `[theme]` | 可选：声明本插件要贡献的公开主题挂载点。`version` 当前只支持 `1`；`slots` 必须非空且是已知的挂载点（`node.detail` / `node.card`）。声明后模块必须导出 `render_theme_slot` |
 | `[[kv]]` | 可选、可重复，最多 64 项。key 非空、不含 `:`、不超 128 字节、不重复、首尾无空白（形状规则由 `plugin::kv_key_problem` 单点判定，面板的 kv 写入同一份）；`required` 的含义只是「点『测试』前应该有值」，**宿主在真实派发里从不检查它**——后台事件旁边没有操作员，一个 400 也无处可给。`type` 只认 `text`（缺省）与 `textarea`，面板据此选单行输入框还是多行编辑器；`default` 是该 key 没值时面板预填的文案（不超 8 KiB），**不能与 `required` 同时声明**——两者并存会让「框是空的」既表示缺配置、又表示用默认值 |
 | `[[sample]]` | 可选、可重复：一条**插件事件**的测试样例载荷（宿主自己的事件由宿主造得出真实结构，不需要样例）。`name` 必须是本 manifest `subscribes` 里的一条、且不重复；`payload` 是一个 JSON 对象，顶层不能带 `type`（事件名由宿主注入）。「测试」按订阅逐条派发时，插件事件就回放这里的样例；没有样例的订阅项会明确报「测不了」而不是静默跳过 |
 
-`subscribes` / `[tick]` / `[page]` / `[cleanup]` 至少要有一个——纯插件
+`subscribes` / `[tick]` / `[page]` / `[cleanup]` / `[theme]` 至少要有一个——纯插件
 不会有任何触达。等价于 v1 的「必须订阅到期/掉线/上线」三条之一；只声明
 `[[kv]]` 或 `[[sample]]` 不算工作面（前者只是面板的展示与预检，后者只是
 「测试」要回放的载荷，都没有人调用这个插件）。
@@ -127,6 +128,7 @@ payload = '{"node_id":0,"name":"test"}'  # JSON 对象；顶层不能带 type（
 | `render_page(ptr, len) -> i32` | manifest 声明 `[page]` 时，面板打开页面时调用，返回值为写入响应缓冲的字节数 |
 | `on_action(ptr, len) -> i32` | manifest 声明 `[page]` 时，面板里的交互（按钮/表单提交）调用；与 `render_page` 一样的返回协议 |
 | `on_cleanup(ptr, len) -> i32` | manifest 声明 `[cleanup]` 时，面板里的「清理」按钮调用 |
+| `render_theme_slot(ptr, len) -> i32` | manifest 声明 `[theme]` 时，公开主题按挂载点取片段时调用；与 `render_page` 同样的返回协议 |
 
 `render_page` 与 `on_action` 都按 JSON 协议工作：`host_resp_alloc` 拿缓冲、
 写入一段 JSON、返回写入字节数；面板把这段 JSON 当 UI 描述渲染（详见
@@ -199,6 +201,39 @@ SQLite 复用（删掉最大 id 的节点后新建的节点拿到同一个 id）
 **「测试」端点的合成事件用 `node_id: 0`**（见「上传与生命周期」第 5 条）——
 真实节点 id 为正，订阅节点事件的插件应据此忽略合成事件。一次「测试」如果
 留下了一行名为 `test` 的幽灵记录，那是插件漏了这层守卫。
+
+### 主题挂载点协议（manifest 声明 `[theme]` 时）
+
+公开主题不认识任何插件：它只按自己的布局向固定**挂载点（slot）**取「通用 UI
+片段」，由宿主聚合所有声明了该挂载点的已启用插件。插件提供什么内容、口径与
+文案，都由插件自己负责——主题既不需要知道插件是谁，也不该为某个插件保留字段。
+
+manifest 里声明挂载点：
+
+```toml
+[theme]
+version = 1                              # 协议版本，当前只有 1
+slots = ["node.detail", "node.card"]     # v1 支持的挂载点
+```
+
+- `node.detail`：节点详情页的事实区。片段形态 `{"type":"facts","items":[{"label","value"}]}`。
+- `node.card`：节点卡片右上角的角标。片段形态 `{"type":"badge","text","tone"}`，`tone` 取
+  `neutral` / `warn` / `danger`。
+
+`render_theme_slot` 的入参是宿主给的上下文（`{"slot":"node.detail","nodes":[{"id","name","country","public","created_at"}]}`；
+`created_at` 是节点行的创建时间，宿主会复用被删节点的 id，插件据此判断自己的记录是否
+还属于当前这台机器），出参是 `{"nodes":{"<节点 id>":[片段]}}`。返回协议与 `render_page` 相同：经
+`host_resp_alloc` 拿缓冲、写入 JSON、返回写入字节数。
+
+宿主对插件输出做**白名单校验**：只接受上面两种片段形态，文本一律纯文本（拒绝
+HTML、控制符），并限制片段条数与文本长度；不合法的片段（事实块里的非法项只丢
+那一项）被丢弃并记一条日志，不影响其他插件。单个插件超时、trap 或输出非法时，宿主忽略它的片段——一个插件
+出问题不会让整个主题页面白掉。
+
+主题侧的读法是 `GET /api/theme/blocks?slot=<slot>[&node=<id>]`：`node.detail` 需要
+`node`，返回该节点的片段；`node.card` 不接受 `node`，一次返回所有可见节点的角标。
+可见性与 `/api/nodes` 同一套规则（公开页开关、`public=1`），响应里没有插件身份，
+也没有任何插件私有数据。宿主对同一请求有 30 秒的短缓存。
 
 ### 面板页面协议（manifest 声明 `[page]` 时）
 

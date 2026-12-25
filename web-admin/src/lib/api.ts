@@ -312,6 +312,8 @@ export type Plugin = {
   tick: boolean
   /** v2：声明了统一的清理入口。 */
   cleanup: boolean
+  /** v2：声明贡献给公开主题的挂载点；没声明就是空数组。 */
+  theme?: string[]
   /**
    * manifest 声明的渠道配置字段；没声明就是空数组。
    * 标成可选是因为它来自 JSON——类型是断言不是保证（`api()` 不做运行时校验），
